@@ -123,6 +123,13 @@ grep -qF "not addressed to alice" "$INBOX" \
   && fail "unaddressed traffic never reaches the listener" "delivered to the wrong handle" \
   || pass "unaddressed traffic never reaches the listener"
 
+# A handle that merely starts with this one is somebody else's.
+"$BUS" send bob @alice-relay "addressed to alice-relay" >/dev/null
+sleep 1
+grep -qF "addressed to alice-relay" "$INBOX" \
+  && fail "@alice-relay never reaches alice's listener" "delivered to a handle that is only a prefix" \
+  || pass "@alice-relay never reaches alice's listener"
+
 stop_listener
 # The listener must not have died on its own before we stopped it — a filter
 # that exits early looks exactly like a quiet bus.

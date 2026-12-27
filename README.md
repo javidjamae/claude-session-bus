@@ -15,7 +15,7 @@ Claude Code's built-in multi-agent features (subagents, agent teams) coordinate 
 ## How it works
 
 - **One shared append-only log** at `~/.claude/session-bus/bus.log`.
-- **`@mention` addressing.** Messages look like `[alice 08-03 14:20] @bob ship it`. `@all` broadcasts.
+- **`@mention` addressing.** Messages look like `[alice 08-03 14:20] @bob ship it`. `@all` broadcasts. A mention matches the whole handle: `@bob-2` never wakes `bob`.
 - **The trick:** each session's listener is a plain shell command watching the log for its own `@handle` — the filtering happens outside the model, so a session is **only ever woken when actually tagged**. Untagged messages never reach it.
 - **A listener that cannot expire.** `bus wait <handle>` blocks until the handle is tagged, prints the message and exits. Run as a background command it has no time limit, and its exit is what wakes the session — which handles the message and arms the next one. See [Listening](#listening).
 - **Full context on demand.** Because it's one shared log, any session can `bus log` to read the whole thread, tagged or not.
@@ -343,7 +343,7 @@ touched:
 ```
 
 Covers stamp format, `send` validation, `bus-filter` addressing (direct /
-multi / `@all` / self-echo / `@mention`-in-body), cursor-based `catchup` (seeded
+multi / `@all` / self-echo / `@mention`-in-body / whole-handle), cursor-based `catchup` (seeded
 at join, advanced by a graceful leave, uncapped, exact across a multi-day gap)
 and its window fallback, blob offload of multi-line and oversized payloads
 (`put`/`get` round-trip, preview line, path-as-key rejection), `who`
