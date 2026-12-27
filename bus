@@ -122,6 +122,8 @@ unseen_mentions() { # <handle> <from> <to>
 # case-insensitive anyway) and anything that would not survive all three
 # verbatim is refused. Two distinct raw handles that slug to one filename would
 # otherwise share a listener lock and hard-refuse each other.
+# bus-filter ends a mention at the first character outside this set; widen one
+# and the other must follow, or a handle will match mail for a longer one.
 canon_handle() { # <raw>
   _ch="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$_ch" in
@@ -541,21 +543,18 @@ listener_unclaim() { # <handle>
 }
 
 # Time-windowed catchup: the fallback for handles with no cursor yet, and what
-# you get when you ask for a window explicitly. Keep only lines tagging @h/@all
-# (never self), then only lines newer than the cutoff. The timestamp is fields 2
+# you get when you ask for a window explicitly. bus-filter picks the handle's
+# mail; this keeps only lines newer than the cutoff. The timestamp is fields 2
 # (MM-DD) and 3 (HH:MM]) of the '[' address token; a lexical compare of
 # 'MM-DD HH:MM' is correct within a calendar year. Undated legacy lines are
 # dropped when a window applies — their recency cannot be proven, and keeping
 # them reproduces the old "re-dump everything" noise. They stay visible via
 # 'bus log'. Self-heals once every session emits dated lines.
-window_catchup() {
-  awk -v h="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" -v cut="$(now_minus_hours "$2")" -F' :: ' '
-    { a = tolower($1) }
-    a ~ ("^\\[@?" h " ") { next }                            # drop self (senders log bare, but tolerate a leading @)
-    { sub(/^\[[^]]*\][ \t]*/, "", a) }                       # drop the [sender ts] block: a sender token is not an address
-    a !~ ("@(" h "|all)([^0-9a-z_]|$)") { next }             # must tag h/all
+# Returns the FILTER's status, for the same reason unseen_mentions does.
+window_catchup() { # <handle> <hours>
+  "$SELF_DIR/bus-filter" "$1" <"$LOG" | awk -v cut="$(now_minus_hours "$2")" '
     {
-      split($1, p, " ")                                      # p[2]=MM-DD p[3]=HH:MM]
+      split($0, p, " ")                                      # p[2]=MM-DD p[3]=HH:MM]
       if (p[2] ~ /^[0-9][0-9]-[0-9][0-9]$/) {
         ts = p[2] " " substr(p[3], 1, 5)
         if (cut != "" && ts < cut) next                      # dated + older than window: drop
@@ -564,7 +563,8 @@ window_catchup() {
       }
       print
     }
-  ' "$LOG" 2>/dev/null
+  '
+  return "${PIPESTATUS[0]}"
 }
 
 usage() {
@@ -1022,28 +1022,28 @@ case "$cmd" in
     case "${off:-}" in ''|*[!0-9]*) off="";; esac
     size="$(log_boundary)"
     mark="$size"   # how far this catchup has shown; the cursor mode narrows it
+    rc=0
     if [ -n "$hours" ]; then
-      out="$(window_catchup "$h" "$hours")"          # explicit window: an override, not the default
+      out="$(window_catchup "$h" "$hours")" || rc=$?   # explicit window: an override, not the default
+    elif [ -z "$off" ]; then
+      # No cursor at all: a handle from before cursors existed, or one that
+      # never joined. Fall back to the old window rather than dumping history.
+      out="$(window_catchup "$h" 12)" || rc=$?
     else
-      if [ -z "$off" ]; then
-        # No cursor at all: a handle from before cursors existed, or one that
-        # never joined. Fall back to the old window rather than dumping history.
-        out="$(window_catchup "$h" 12)"
-      else
-        # A cursor past the end of the file means the log was truncated out
-        # from under us and the offset means nothing — replay the lot rather
-        # than lose it.
-        [ "$off" -gt "$size" ] && { off=0; cursor_rewind "$h" 0; }
-        # Exactly the bytes up to the size snapshot, whole lines only — the
-        # same window `bus wait` reads. Reading on to end-of-file instead would
-        # show a line appended after the snapshot and then leave the cursor
-        # short of it, and the next wait would deliver it a second time.
-        mark="$(whole_lines_end "$off" "$size")"
-        if ! out="$(unseen_mentions "$h" "$off" "$mark")"; then
-          echo "error: could not filter the log ($SELF_DIR/bus-filter failed) — nothing was marked seen." >&2
-          exit 1
-        fi
-      fi
+      # A cursor past the end of the file means the log was truncated out
+      # from under us and the offset means nothing — replay the lot rather
+      # than lose it.
+      [ "$off" -gt "$size" ] && { off=0; cursor_rewind "$h" 0; }
+      # Exactly the bytes up to the size snapshot, whole lines only — the
+      # same window `bus wait` reads. Reading on to end-of-file instead would
+      # show a line appended after the snapshot and then leave the cursor
+      # short of it, and the next wait would deliver it a second time.
+      mark="$(whole_lines_end "$off" "$size")"
+      out="$(unseen_mentions "$h" "$off" "$mark")" || rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+      echo "error: could not filter the log ($SELF_DIR/bus-filter failed) — nothing was marked seen." >&2
+      exit 1
     fi
     # Deliberately uncapped. The old 40-line clip silently ate the overflow on a
     # busy day, which is precisely the failure a cursor exists to remove.

@@ -91,6 +91,51 @@ assert_eq           "@-form sender token is not an address"      "$(printf '%s\n
 assert_contains     "bare-form other->alice still delivered"        "$(printf '%s\n' '[dave 08-03 01:00] @alice :: for alice' | "$FILTER" alice)" "for alice"
 
 # ---------------------------------------------------------------------------
+# '-' is a legal handle character, so it cannot also end a match: '@alice-relay'
+# is one handle, not '@alice' followed by punctuation. Every path that delivers
+# mail is driven here, because each once carried its own copy of the pattern.
+section "a mention matches the whole handle, never a prefix"
+F() { printf '%s\n' "[bob 08-03 01:00] $2 :: body" | "$FILTER" "$1"; }   # <listener> <address field>
+assert_eq           "filter: @alice-relay does not wake alice"  "$(F alice '@alice-relay')" ""
+assert_eq           "filter: @alice_2 does not wake alice"      "$(F alice '@alice_2')" ""
+assert_eq           "filter: @alice2 does not wake alice"       "$(F alice '@alice2')" ""
+assert_eq           "filter: @my-alice does not wake alice"     "$(F alice '@my-alice')" ""
+assert_eq           "filter: @all-hands is not @all"            "$(F alice '@all-hands')" ""
+assert_contains     "filter: @alice-relay wakes alice-relay"    "$(F alice-relay '@alice-relay')" "body"
+assert_eq           "filter: @alice does not wake alice-relay"  "$(F alice-relay '@alice')" ""
+assert_contains     "filter: @all still wakes a hyphenated handle" "$(F alice-relay '@all')" "body"
+assert_contains     "filter: @ALICE-Relay matches in any case"  "$(F alice-relay '@ALICE-Relay')" "body"
+assert_contains     "filter: @alice after @alice-relay still wakes alice" "$(F alice '@alice-relay @alice')" "body"
+for p in ',' '.' ':' ';' ')' ' @bob'; do
+  assert_contains   "filter: '@alice$p' still wakes alice"      "$(F alice "@alice$p")" "body"
+done
+# The self-echo guard compares the sender whole too, in both directions.
+assert_contains     "filter: alice-relay's mail to alice is not alice's own" \
+  "$(printf '%s\n' '[alice-relay 08-03 01:00] @alice :: from relay' | "$FILTER" alice)" "from relay"
+assert_contains     "filter: alice's mail to alice-relay is not alice-relay's own" \
+  "$(printf '%s\n' '[alice 08-03 01:00] @alice-relay :: to relay' | "$FILTER" alice-relay)" "to relay"
+
+# The same rule through each command that hands a session its mail.
+fresh
+"$BUS" join alice >/dev/null 2>&1; "$BUS" join alice-relay >/dev/null 2>&1
+"$BUS" send bob @alice-relay "for the relay only" >/dev/null
+o="$("$BUS" wait alice --timeout 0 2>/dev/null)"; rc=$?
+assert_eq           "wait: @alice-relay does not end alice's wait"  "$rc|$o" "124|"
+assert_contains     "wait: @alice-relay reaches alice-relay"    "$("$BUS" wait alice-relay --timeout 0 2>/dev/null)" "for the relay only"
+fresh
+"$BUS" join alice >/dev/null 2>&1; "$BUS" join alice-relay >/dev/null 2>&1
+"$BUS" send bob @alice-relay "for the relay only" >/dev/null
+"$BUS" send bob @alice "for alice only" >/dev/null
+for mode in "" 12; do   # the read cursor, then the explicit time window
+  how="${mode:+window }catchup"
+  a="$("$BUS" catchup alice $mode)"; r="$("$BUS" catchup alice-relay $mode)"
+  assert_not_contains "$how: @alice-relay does not reach alice"   "$a" "for the relay only"
+  assert_contains     "$how: @alice still reaches alice"          "$a" "for alice only"
+  assert_contains     "$how: @alice-relay reaches alice-relay"    "$r" "for the relay only"
+  assert_not_contains "$how: @alice does not reach alice-relay"   "$r" "for alice only"
+done
+
+# ---------------------------------------------------------------------------
 section "catchup time-window"
 fresh
 IN="$(ago 2)"; OUT="$(ago 48)"
@@ -706,7 +751,9 @@ CLAUDE_CODE_SESSION_ID=SID-W "$LONE/bus" wait alice --timeout 0 >/dev/null 2>&1
 assert_eq "wait with a broken filter: exit 1 (not 'nothing arrived')" "$?" "1"
 CLAUDE_CODE_SESSION_ID=SID-W "$LONE/bus" catchup alice >/dev/null 2>&1
 assert_eq "catchup with a broken filter: exit 1"                      "$?" "1"
-assert_eq "neither marked the mail seen"                              "$(cursor_of alice)" "$before"
+CLAUDE_CODE_SESSION_ID=SID-W "$LONE/bus" catchup alice 12 >/dev/null 2>&1
+assert_eq "window catchup with a broken filter: exit 1"               "$?" "1"
+assert_eq "none of them marked the mail seen"                         "$(cursor_of alice)" "$before"
 assert_contains "the mail is still there for a working wait" "$(W SID-W alice --timeout 0)" "must survive a broken filter"
 
 # A cursor that exists but cannot be read is not "no cursor".

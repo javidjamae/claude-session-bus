@@ -4,6 +4,8 @@
 # Reads bus.log lines on stdin; prints only the lines that (a) tag @<handle> or
 # @all in the ADDRESS field (before the ' :: ' delimiter, so @mentions inside a
 # message body never match) and (b) are NOT the handle's own sends (no self-echo).
+# This is the ONLY place a handle is matched against an address: listen, wait and
+# both catchup modes all pipe through it.
 # One awk process, line-buffered — this is the stable listener (a two-stage
 # tail|grep|grep pipeline was dying with exit 144; a single awk stage is not).
 #
@@ -14,5 +16,7 @@ exec awk -v h="$h" -F' :: ' '
   { a = tolower($1) }                       # $1 = "[sender ts] @to ..." (before " :: ")
   a ~ ("^\\[@?" h " ") { next }             # no self-echo — senders log bare, but tolerate a leading @
   { sub(/^\[[^]]*\][ \t]*/, "", a) }        # drop the [sender ts] block: a sender token is not an address
-  a ~ ("@(" h "|all)([^0-9a-z_]|$)") { print; fflush() }
+  # A mention ends at the first character a handle cannot hold (canon_handle in
+  # `bus` defines the set), so @alice-relay is never a mention of @alice.
+  a ~ ("@(" h "|all)([^a-z0-9_-]|$)") { print; fflush() }
 '
